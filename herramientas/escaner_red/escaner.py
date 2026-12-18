@@ -41,6 +41,8 @@ MAC_RE = re.compile(r"(?<![0-9A-Fa-f])((?:[0-9A-Fa-f]{1,2}[:-]){5}[0-9A-Fa-f]{1,
 IP_RE = re.compile(r"(?<![\d.])(\d{1,3}(?:\.\d{1,3}){3})(?![\d.])")
 
 FUENTES_OUI = (
+    # Lista de nmap en GitHub: estable, sin bloqueos y con bloques /28 y /36.
+    ("nmap", "https://raw.githubusercontent.com/nmap/nmap/master/nmap-mac-prefixes"),
     # Wireshark: incluye nombres cortos y bloques /28 y /36.
     ("manuf", "https://www.wireshark.org/download/automated/data/manuf"),
     # Registro oficial de la IEEE (solo bloques /24).
@@ -93,6 +95,17 @@ def parsear_manuf(texto: str) -> dict[tuple[int, str], str]:
     return tabla
 
 
+def parsear_nmap(texto: str) -> dict[tuple[int, str], str]:
+    """Formato nmap-mac-prefixes: 'AABBCC Fabricante' (prefijos de 6, 7 o 9 dígitos)."""
+    tabla: dict[tuple[int, str], str] = {}
+    for linea in texto.splitlines():
+        prefijo, _, nombre = linea.strip().partition(" ")
+        if prefijo.startswith("#") or not nombre or not re.fullmatch(r"[0-9A-Fa-f]{6,9}", prefijo):
+            continue
+        tabla[(len(prefijo) * 4, prefijo.upper())] = nombre.strip()
+    return tabla
+
+
 def parsear_ieee_csv(texto: str) -> dict[tuple[int, str], str]:
     tabla: dict[tuple[int, str], str] = {}
     for fila in csv.DictReader(io.StringIO(texto)):
@@ -122,15 +135,17 @@ class BaseFabricantes:
                     print(f"  (no se pudo descargar la base de fabricantes de {url}: {e})", file=sys.stderr)
             if archivo.exists():
                 texto = archivo.read_text(encoding="utf-8", errors="replace")
-                tabla = parsear_manuf(texto) if tipo == "manuf" else parsear_ieee_csv(texto)
+                lector = {"nmap": parsear_nmap, "manuf": parsear_manuf, "ieee": parsear_ieee_csv}[tipo]
+                tabla = lector(texto)
                 if tabla:
                     return cls(tabla)
+                archivo.unlink(missing_ok=True)  # descarga inválida (p. ej. una página de bloqueo)
         print("  (sin base de fabricantes: se mostrará 'desconocido')", file=sys.stderr)
         return cls()
 
     def buscar(self, mac: str) -> str | None:
         hexa = normalizar_mac(mac).replace(":", "")
-        for bits in (36, 28, 24):  # el prefijo más largo gana
+        for bits in (36, 28, 24):  # el prefijo más largo gana (nmap usa 9, 7 y 6 dígitos)
             nombre = self.tabla.get((bits, hexa[: bits // 4]))
             if nombre:
                 return nombre
@@ -297,10 +312,19 @@ def parsear_netbios(datos: bytes) -> str | None:
     return None
 
 
+NOMBRE_DNS_INUTIL = re.compile(r"^ip-\d+-\d+-\d+-\d+|docker\.internal$|\.ec2\.internal$|\.compute\.internal$|^localhost", re.I)
+
+
+def nombre_util(nombre: str | None) -> str | None:
+    """Descarta nombres inventados por Docker, VPN o el resolvedor (p. ej. 'ip-192-168-1-5.ec2.internal')."""
+    if not nombre or NOMBRE_DNS_INUTIL.search(nombre) or IP_RE.fullmatch(nombre):
+        return None
+    return nombre
+
+
 def nombre_dns(ip: str) -> str | None:
     try:
-        nombre = socket.gethostbyaddr(ip)[0]
-        return None if nombre == ip else nombre
+        return nombre_util(socket.gethostbyaddr(ip)[0])
     except OSError:
         return None
 
@@ -495,8 +519,8 @@ def escanear_red(rango: str | None, actualizar_oui: bool, sin_puertos: bool) -> 
         if d.mac:
             d.fabricante = fabricantes.buscar(d.mac)
         d.nombre = nombre_mdns(d.ip) or nombre_netbios(d.ip) or nombre_dns(d.ip)
-        if d.es_este_equipo and not d.nombre:
-            d.nombre = socket.gethostname()
+        if d.es_este_equipo:
+            d.nombre = nombre_util(d.nombre) or socket.gethostname()
         if not sin_puertos and not d.es_este_equipo:
             d.puertos = puertos_abiertos(d.ip)
         clasificar(d, gw)
@@ -519,6 +543,13 @@ def imprimir_red(dispositivos: list[Dispositivo], detalle: bool) -> None:
             print(f"{'':<16}↳ {'; '.join(d.razones)}")
     telefonos = [d for d in dispositivos if d.tipo == TELEFONO]
     print(f"\n{len(dispositivos)} dispositivos · {len(telefonos)} posibles teléfonos/tablets.")
+    print("\nResumen:")
+    for d in dispositivos:
+        if d.es_este_equipo:
+            quien = "esta computadora"
+        else:
+            quien = d.nombre or (f"marca {d.fabricante}" if d.fabricante else "sin nombre, marca oculta (MAC privada)" if d.mac and mac_aleatoria(d.mac) else "sin nombre ni marca")
+        print(f"  • {d.ip:<15} {d.tipo:<20} {quien}")
     print("Nota: un teléfono con la pantalla apagada puede tardar en responder; repite el escaneo si falta alguno.")
 
 

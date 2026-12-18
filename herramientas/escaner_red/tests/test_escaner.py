@@ -123,3 +123,18 @@ def test_cli_sin_objetivo_falla():
 
     with pytest.raises(SystemExit):
         e.main(["rastrear"])
+
+
+def test_parsear_nmap_y_busqueda():
+    texto = "# comentario\n4448B9 MitraStar Technology\n2418C6 Hunan FN-Link Technology Limited\n94652D OnePlus Technology (Shenzhen)\n70B3D5123 Empresa Pequeña\n"
+    base = e.BaseFabricantes(e.parsear_nmap(texto))
+    assert base.buscar("44:48:B9:4C:1E:18") == "MitraStar Technology"
+    assert base.buscar("94:65:2d:00:00:01") == "OnePlus Technology (Shenzhen)"
+    assert base.buscar("70:B3:D5:12:3F:FF") == "Empresa Pequeña"
+
+
+def test_nombre_util_descarta_nombres_inventados():
+    assert e.nombre_util("ip-192-168-1-84.ec2.internal") is None
+    assert e.nombre_util("host.docker.internal") is None
+    assert e.nombre_util("192.168.1.5") is None
+    assert e.nombre_util("Luiss-Mac-mini.local") == "Luiss-Mac-mini.local"
